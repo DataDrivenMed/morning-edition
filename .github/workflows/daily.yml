@@ -1,0 +1,115 @@
+name: Morning Edition — Daily Generation
+
+on:
+  # ── Run every day at 7:00 AM UTC (2 AM ET / 11 PM PT previous day) ──────────
+  schedule:
+    - cron: "0 7 * * *"
+
+  # ── Allow manual trigger from GitHub Actions UI ──────────────────────────────
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "Date to generate (YYYY-MM-DD). Leave blank for today."
+        required: false
+        default: ""
+      deploy:
+        description: "Deploy to GitHub Pages after generation?"
+        type: boolean
+        default: true
+
+# ── Permissions needed for GitHub Pages deployment ───────────────────────────
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  generate:
+    name: Generate Edition
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      # 1. Check out the repository
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 2. Set up Python
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      # 3. Install dependencies
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # 4. Determine the target date
+      - name: Set date
+        id: date
+        run: |
+          if [ -n "${{ github.event.inputs.date }}" ]; then
+            echo "DATE=${{ github.event.inputs.date }}" >> $GITHUB_OUTPUT
+          else
+            echo "DATE=$(date -u +%Y-%m-%d)" >> $GITHUB_OUTPUT
+          fi
+          echo "Generating edition for: ${{ steps.date.outputs.DATE }}"
+
+      # 5. Generate the edition
+      - name: Generate Morning Edition
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          python scripts/generate.py --date ${{ steps.date.outputs.DATE }}
+
+      # 6. Commit the generated file back to the repo
+      - name: Commit generated edition
+        run: |
+          git config --local user.email "morning-edition-bot@users.noreply.github.com"
+          git config --local user.name "Morning Edition Bot"
+          git add magazines/
+          git diff --staged --quiet || git commit -m "📰 Edition ${{ steps.date.outputs.DATE }}"
+          git push
+
+      # 7. Update the index page (latest.html symlink + archive index)
+      - name: Update index
+        run: |
+          python scripts/update_index.py
+
+      # 8. Commit index update
+      - name: Commit index
+        run: |
+          git config --local user.email "morning-edition-bot@users.noreply.github.com"
+          git config --local user.name "Morning Edition Bot"
+          git add docs/
+          git diff --staged --quiet || git commit -m "📑 Index updated ${{ steps.date.outputs.DATE }}"
+          git push
+
+  deploy-pages:
+    name: Deploy to GitHub Pages
+    needs: generate
+    runs-on: ubuntu-latest
+    if: github.event.inputs.deploy != 'false'
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main   # get the latest commit after generate job pushed
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v4
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/   # everything in docs/ becomes the GitHub Pages site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
